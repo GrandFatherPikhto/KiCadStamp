@@ -24,8 +24,16 @@ import os
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from kicadstamp.schema_instances import (SchematicInstance,  # noqa: F401 — re-exported
+                                         full_key, instances_by_key)
 from kicadstamp.schematic_blocks import find_property_value_span
 from kicadstamp.schematic_discovery import load_schematic_tree
+
+# Т1 of plan_2026_11_29_import_trees_with_sheet_map: the index lives in the
+# Qt-free `kicadstamp/schema_instances.py` now; these two PRIVATE names stay here
+# because the existing callers and cells import them from THIS module.
+_full_key = full_key
+_instances_from = instances_by_key
 
 
 @dataclass
@@ -106,51 +114,6 @@ def load_schematic_components(root_sheet: str) -> List[SchematicComponent]:
     return load_schematic_view(root_sheet)[0]
 
 
-@dataclass
-class SchematicInstance:
-    """One PLACED instance of a symbol — the per-instance (path ...) entry
-    from (instances ...) resolved to the block's Role/Cluster. The unit the
-    full-path diff (compute_pending_edits with path_index) matches against:
-    a board footprint's sheet_path.path equals exactly one of these keys."""
-    ref: str
-    role: Optional[str]
-    cluster: Optional[str]
-    file: str
-    block_start: int
-
-
-def _full_key(inst_path: tuple, top_uuid: str) -> tuple:
-    """The key a board fp.sheet_path.path equals: the schematic (instances ...)
-    path minus its root uuid, plus the block's top-level uuid. For a root-sheet
-    symbol inst_path is (root,) -> key is just (top_uuid,). Empirically this
-    joins 358/364 footprints on 3CH-AWG-TIA (the 6 misses are board-only)."""
-    return inst_path[1:] + (top_uuid,) if len(inst_path) > 1 else (top_uuid,)
-
-
-def _instances_from(file_texts: Dict[str, str],
-                    all_blocks) -> Dict[tuple, SchematicInstance]:
-    """Full-path index: board `fp.sheet_path.path` -> the schematic instance
-    that footprint physically is, regardless of whether the two sides agree
-    on the refdes (re-annotation desync). Key = _full_key(instances path, block
-    uuid). This is what lets Pending changes diff a re-annotated board's
-    footprints against the correct schematic symbol instead of silently
-    dropping them as "board-only" or pairing them by a stale refdes."""
-    index: Dict[tuple, SchematicInstance] = {}
-    for block in all_blocks:
-        if not block.instances or not block.uuid:
-            continue
-        span_text = file_texts[block.file][block.start:block.end]
-        role_span = find_property_value_span(span_text, "Role")
-        cluster_span = find_property_value_span(span_text, "Cluster")
-        role = span_text[role_span[0]:role_span[1]] if role_span else None
-        cluster = span_text[cluster_span[0]:cluster_span[1]] if cluster_span else None
-        for inst_path, ref in block.instances:
-            if ref.startswith("#"):
-                continue
-            key = _full_key(inst_path, block.uuid)
-            index.setdefault(key, SchematicInstance(ref, role, cluster,
-                                                    block.file, block.start))
-    return index
 
 
 def load_schematic_instances(root_sheet: str) -> Dict[tuple, SchematicInstance]:

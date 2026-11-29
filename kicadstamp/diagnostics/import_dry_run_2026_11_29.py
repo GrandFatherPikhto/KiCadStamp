@@ -266,7 +266,10 @@ def main() -> int:
     from kicadstamp.config.format_version import lift_loaded_dict
     from kicadstamp.config.profile_copy import _load_source
 
-    tmp = Path(tempfile.mkdtemp(prefix="import_dry_run_"))
+    # TemporaryDirectory, not mkdtemp: the mirror (two profiles + two schematic
+    # trees) is removed when the probe ends.
+    mirror = tempfile.TemporaryDirectory(prefix="import_dry_run_")
+    tmp = Path(mirror.name)
     profiles = _mirror(tmp)
     out: list[str] = [f"mirror: {tmp}"]
 
@@ -331,6 +334,7 @@ def main() -> int:
 
     out.append("")
     out.append(f"instances: source {len(source_rows)}, target {len(target_rows)}")
+    mirror.cleanup()
     print("\n".join(out))
     return 0
 
