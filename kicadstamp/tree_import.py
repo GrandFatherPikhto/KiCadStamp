@@ -1,9 +1,9 @@
 # kicadstamp/tree_import.py
 """Import a TREE from another profile — with its CLOSURE — into the open one.
 
-Т2 of plan_2026_11_29_import_trees_with_sheet_map (п.2, п.7, п.8 and Д1 of the
-Ч0 acceptance). One tree is the unit: everything without which it cannot stand
-comes with it, and nothing else does.
+Т2/Т2а of plan_2026_11_29_import_trees_with_sheet_map (п.2, п.7, п.8 and Д1 of
+the Ч0 acceptance; Н1–Н4 of the Codex acceptance). One tree is the unit:
+everything without which it cannot stand comes with it, and nothing else does.
 
 CLOSURE, by node kind (`trees.KINDS`):
 
@@ -18,38 +18,51 @@ CLOSURE, by node kind (`trees.KINDS`):
 Plus: the Cells of every copied Entity with their nested Cells (the ONE walk of
 `profile_copy._collect_cell_closure`), the points the anchors and the copied
 points/coordinate placements chain to, and every record an instance's own anchor
-names. A node kind the import does not handle refuses the WHOLE tree with one
-line naming tree and kind — never a partial write.
+names. An anchor POINT is a dependency, never a placement: two trees may stand
+on the same `Origin` (Н4). An explicit `kind=point` NODE is a placement. A node
+kind the import does not handle refuses the whole tree with one line.
 
-COLLISIONS are `profile_copy.copy_items`': `on_collision` gets the summary and
-answers "overwrite" / "skip" / None (cancel); without a callback ANY collision
-is a clear refusal and nothing is written. Two rules on top of that:
+READ — three different views, each from its owner:
+  * the SOURCE is read by `profile_copy._load_source` (include-resolved, lifted
+    per file, NEVER the working set, never `load_config`);
+  * the TARGET is read by `loader.resolved_graph(root)` — the same function the
+    GUI's own «as it will be after the write» checks use: it reads through
+    `cached_file_read` (so the UNSAVED working set is what we see, Н3), resolves
+    includes the same way, and runs the format-3 graph checks — WITHOUT the
+    on-disk format upgrade `load_config` performs;
+  * the OWNER of each record (which FILE defines it) comes from
+    `includes.walk_include_tree` + `cached_file_read`, so an overwrite updates
+    the record where the target defines it instead of appending a duplicate to
+    the destination (Н2).
 
-  * Д1 — an OVERWRITE keeps the TARGET record's `uuid`: the content comes from
-    the source, the identity stays the target's, so a tree of the target that
-    references that record (by `ref_uuid`) keeps loading;
-  * a record a tree of the TARGET already PLACES refuses the imported tree
-    (one record — one node per file). Overwrite does not help there: it would
-    still be two nodes on one record;
-  * a SOURCE uuid the target already owns under ANOTHER name is refused: the
-    writer matches list entries by uuid first, so it would silently replace that
-    foreign record.
+PLAN — closure + collisions. Collisions follow `profile_copy.copy_items`
+(overwrite / skip / cancel; without a callback any collision is a refusal), and
+`trees` shares ONE namespace with `tree_instances` (an instance materializes a
+tree of its name — loader.py checks the generated set), so a tree named like a
+declaration is refused even with overwrite: the other side is not a record the
+import writes (Н1). Two more rules:
 
-After the decision every format-3 reference in the payload is re-pointed BY NAME
-to the uuid the record has in the target once the write is done (Ч0 п.2) — the
-`_f3_refs` table is the authority, so a tree anchor, a node's `ref_uuid`, an
-instance's `root.ref_uuid`, a copied Cell's nested `cell_uuid` and a Point's
-`anchor_point_uuid` all travel the same path. That is what makes a "skip" (the
-target keeps ITS record with ITS uuid) load instead of dangling. A reference
-into a section the import does NOT carry (an Entity's `imprint`) resolves only
-if the target already has that record; otherwise the tree is refused, naming the
-record — those sections are deliberately outside the closure.
+  * Д1 — an OVERWRITE keeps the TARGET record's `uuid`;
+  * a record a tree of the TARGET already PLACES refuses the imported tree (one
+    record — one node per file); a source uuid the target owns under ANOTHER
+    name refuses too (the writer matches list entries by uuid first).
 
-Everything is decided BEFORE the first write: a refusal leaves the target file
-byte-identical, exactly like `copy_items`. `transform` is the hook Т3 uses for
-the sheet map and the net rewrite; it must not RENAME a record (identity is what
-`refix` is keyed by). With no transform the records are copied verbatim, apart
-from the uuid rules above.
+After the decision every format-3 reference of the payload is re-pointed BY NAME
+to the record's uuid in the target graph (`_f3_refs` is the authority), which is
+what makes a "skip" load instead of dangling.
+
+PUBLISH — validate the FUTURE state with the REAL loader, then commit:
+  1. snapshot the working set (`ConfigWorkingSet.capture`);
+  2. stage the records into the overlay (`forced()` makes it visible to every
+     reader) — the update primitives are the writer's own;
+  3. `load_config(root)` over that overlay: ANY refusal restores the snapshot and
+     re-raises, so a refusal leaves neither bytes nor staged changes (Н1, Н3);
+  4. success: with the set ON (the GUI) the records STAY staged — the docks
+     redraw and the user's Save publishes them (Д3); with the set OFF (CLI and
+     the cells) the same validated bytes are written through `write_config_file`.
+
+`transform` is the hook Т3 uses for the sheet map and the net rewrite; it must
+not RENAME a record (identity is what `refix` is keyed by).
 """
 from __future__ import annotations
 
@@ -60,11 +73,14 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .config.format3 import _F3_RECORD_SECTIONS, _f3_refs
+from .config.includes import _load_config_file, walk_include_tree
+from .config.loader import load_config, resolved_graph
 from .config.profile_copy import _collect_cell_closure, _load_source
-from .config_writer import merge_write, upsert_list_entry
-from .config_working_set import format3_stamp_disabled
+from .config_writer import merge_write, upsert_list_entry, write_config_file
+from .config_working_set import WORKING_SET, format3_stamp_disabled
 from .exceptions import ValidationError, format_fatal_error
 from .i18n import _
+from .utils.file_cache import cached_file_read
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +89,8 @@ LIST_SECTIONS = ("entities", "trees", "tree_instances", "net_traces",
                  "coordinate_placements")
 SECTIONS = DICT_SECTIONS + LIST_SECTIONS
 
-# tree-node kind -> the section its `ref` names a record in.
+# tree-node kind -> the section its `ref` names a record in. These are the
+# PLACEMENTS; an anchor's `point` is a dependency and is handled separately.
 NODE_SECTION = {"placement": "entities", "coordinate": "coordinate_placements",
                 "point": "points", "net_trace": "net_traces"}
 LOCAL_KINDS = frozenset({"mount", "copper", "component", "external"})
@@ -247,14 +264,14 @@ class ImportPlan:
                 for section, records in self.payload.items() if records}
 
 
-def _tree_refs(tree: dict) -> list[tuple[str, str]]:
-    """(section, identity) for every record node of ONE tree, anchors' points
-    included — the "what this tree places / names" list."""
-    refs: list[tuple[str, str]] = []
+def _placements(tree: dict) -> list[tuple[str, str]]:
+    """(section, identity) for every record a tree PLACES — its nodes of a
+    record kind, nested ones included.
 
-    def anchor(anchor_node) -> None:
-        if isinstance(anchor_node, dict) and anchor_node.get("point"):
-            refs.append(("points", anchor_node["point"]))
+    An anchor's `point` is NOT here: it is a dependency of the closure, shared
+    freely (Н4). A `kind=point` NODE is a placement and is listed like any other
+    node of a record kind."""
+    refs: list[tuple[str, str]] = []
 
     def walk(nodes) -> None:
         for node in nodes or []:
@@ -263,10 +280,8 @@ def _tree_refs(tree: dict) -> list[tuple[str, str]]:
             kind = node.get("kind")
             if kind in NODE_SECTION:
                 refs.append((NODE_SECTION[kind], node.get("ref")))
-            anchor(node.get("anchor"))
             walk(node.get("children"))
 
-    anchor(tree.get("anchor"))
     walk(tree.get("nodes"))
     return refs
 
@@ -275,7 +290,7 @@ def _placed_by_target(target_data: dict) -> dict[tuple[str, str], str]:
     """(section, identity) -> the target tree that already places it."""
     owners: dict[tuple[str, str], str] = {}
     for name, tree in _entries(target_data, "trees").items():
-        for section, identity in _tree_refs(tree):
+        for section, identity in _placements(tree):
             if identity is not None:
                 owners.setdefault((section, identity), name)
     return owners
@@ -285,7 +300,7 @@ def _refuse_placed_by_target(source_trees: dict, target_data: dict,
                              closure: dict) -> None:
     placed = _placed_by_target(target_data)
     for tree_name in closure["trees"]:
-        for section, identity in _tree_refs(source_trees[tree_name]):
+        for section, identity in _placements(source_trees[tree_name]):
             owner = placed.get((section, identity))
             if owner is not None and owner != tree_name:
                 raise _fatal(
@@ -295,6 +310,21 @@ def _refuse_placed_by_target(source_trees: dict, target_data: dict,
                     _("one record may have only ONE node in the whole profile — "
                       "import a tree that does not reuse that record, or remove "
                       "the target's node first"))
+
+
+def _refuse_namespace_clash(closure: dict, target: dict) -> None:
+    """`trees` and `tree_instances` share ONE name space: an instance materializes
+    a tree of its own name (loader.py checks the generated set). Overwrite cannot
+    fix such a clash — the other side is not a record this import writes."""
+    clash = sorted(set(closure["trees"]) & set(target["tree_instances"]))
+    clash += sorted(set(closure["tree_instances"]) & set(target["trees"]))
+    if clash:
+        name = clash[0]
+        raise _fatal(
+            _("cannot import: {name!r} is a tree on one side and a tree "
+              "instance declaration on the other").format(name=name),
+            _("an instance materializes a tree of its own name, so both would "
+              "produce the same tree — rename one of them first"))
 
 
 def _collisions(closure: dict, target: dict) -> dict[str, list[str]]:
@@ -362,6 +392,7 @@ def _preflight(source_data: dict, target_data: dict, tree_names: list[str]
     closure = tree_closure(source_data, tree_names)
     source = {section: _entries(source_data, section) for section in SECTIONS}
     target = {section: _entries(target_data, section) for section in SECTIONS}
+    _refuse_namespace_clash(closure, target)
     _refuse_placed_by_target(source["trees"], target_data, closure)
     return closure, _collisions(closure, target), source
 
@@ -389,7 +420,9 @@ def plan_import(source_data: dict, target_data: dict,
                 tree_names: list[str],
                 decision: Optional[str] = None) -> ImportPlan:
     """Closure + collisions + the records as they will be written. Pure: it
-    reads two raw dicts and touches neither file."""
+    reads two dicts and touches neither file. `target_data` must be the target's
+    RESOLVED graph (`loader.resolved_graph`), so the collision set is what the
+    GUI sees, unsaved edits included."""
     closure, collisions, source = _preflight(source_data, target_data, tree_names)
     _refuse_collisions(collisions, decision)
     target = {section: _entries(target_data, section) for section in SECTIONS}
@@ -419,32 +452,143 @@ def plan_import(source_data: dict, target_data: dict,
     return plan
 
 
-# ── writing ────────────────────────────────────────────────────────────────
+# ── target views: the graph, the files, the owners ────────────────────────
 
-def _write_sections(target: Path, plan: ImportPlan) -> None:
-    for section in DICT_SECTIONS:
-        records = plan.payload.get(section) or {}
-        if records:
-            merge_write(target, {section: records}, section=section)
-    for section in LIST_SECTIONS:
-        for record in (plan.payload.get(section) or {}).values():
-            upsert_list_entry(target, section, record, key_fn=record_identity)
+def _graph_files(root: Path) -> set[Path]:
+    """Every distinct file of the target's include: graph, by resolved path."""
+    if not root.exists():
+        return set()
+    files: set[Path] = set()
 
+    def walk(node) -> None:
+        resolved = node.path.resolve()
+        if resolved in files:
+            return
+        files.add(resolved)
+        for child in node.children:
+            walk(child)
+
+    walk(walk_include_tree(str(root)))
+    return files
+
+
+def _read_target(root: Path) -> dict:
+    """The target's resolved graph — the view `resolved_graph` gives the GUI
+    (working set honoured, format-3 checks run, NO on-disk upgrade)."""
+    if not root.exists():
+        return {}
+    return resolved_graph(str(root))
+
+
+def _owners(root: Path) -> dict[str, dict[str, Path]]:
+    """{section: {identity: the file that DEFINES it}} over the whole target
+    graph (Н2). Each file is read through `cached_file_read`, the one read
+    chokepoint that honours the working set, so an overwrite lands on the record
+    the user is looking at — even before Save. A diamond contributes its file
+    once.
+
+    The FILE SET comes from `walk_include_tree`, which parses the include: graph
+    off the disk: a staged edit to `include:` itself is not reflected here (the
+    import never adds include entries, so that gap cannot hide a record the
+    import would have to overwrite — it is documented, not fixed)."""
+    owners: dict[str, dict[str, Path]] = {section: {} for section in SECTIONS}
+    if not root.exists():
+        return owners
+    seen: set[Path] = set()
+
+    def walk(node) -> None:
+        resolved = node.path.resolve()
+        if resolved in seen:
+            return
+        seen.add(resolved)
+        data = cached_file_read(node.path, _load_config_file)
+        for section in SECTIONS:
+            for name in _entries(data, section):
+                owners[section].setdefault(name, node.path)
+        for child in node.children:
+            walk(child)
+
+    walk(walk_include_tree(str(root)))
+    return owners
+
+
+def _routes(plan: ImportPlan, owners: dict, destination: Path,
+            target_data: dict) -> dict[tuple[Path, str], dict[str, dict]]:
+    """{(file, section): {identity: record}} — EVERY record to the file that
+    must receive it.
+
+    An overwritten record goes to the file that already defines it (Н2); a new
+    one goes to `destination`. A name the target holds but NO file defines (the
+    loader materialized it from a `sheet_templates` record) cannot be overwritten
+    at all — refusal, before any write."""
+    routes: dict[tuple[Path, str], dict[str, dict]] = {}
+    for section in SECTIONS:
+        known = _entries(target_data, section)
+        for name, record in plan.payload[section].items():
+            owner = owners[section].get(name)
+            if owner is None and name in known:
+                raise _fatal(
+                    _("cannot overwrite {label} {name!r}: no file of the target "
+                      "defines it").format(label=_SECTION_LABEL[section],
+                                           name=name),
+                    _("the target MATERIALIZES that record from a template, so "
+                      "an import cannot replace it — edit the template instead"))
+            path = owner or destination
+            routes.setdefault((path, section), {})[name] = record
+    return routes
+
+
+def _stage(routes: dict) -> None:
+    """Write the routes through the writer's own primitives. Under `forced()`
+    they land in the working set, never on disk."""
+    for (path, section), records in routes.items():
+        if section in DICT_SECTIONS:
+            merge_write(path, {section: records}, section=section)
+        else:
+            for record in records.values():
+                upsert_list_entry(path, section, record, key_fn=record_identity)
+
+
+def _publish(routes: dict) -> None:
+    """Commit the staged files to disk — the CLI/cell path only (Д3: the GUI
+    leaves them staged and the user's Save publishes them). Exactly the bytes the
+    loader validated, so the checked text is the written text."""
+    for path in sorted({path for path, _section in routes}, key=str):
+        staged = WORKING_SET.staged_content(str(Path(path).resolve()))
+        if staged is not None:
+            write_config_file(Path(path), staged)
+
+
+# ── the entry point ────────────────────────────────────────────────────────
 
 def import_trees(source_path: Any, tree_names: list[str], target_path: Any,
                  target_root: Optional[Path] = None,
                  on_collision: Optional[Callable[[dict], Optional[str]]] = None,
                  transform: Optional[Callable[[ImportPlan], ImportPlan]] = None
                  ) -> ImportPlan:
-    """Copy the given trees (and their closure) from `source_path` into
-    `target_path`, atomically with respect to every REFUSAL: nothing is written
-    before the closure, the collisions and the unhandled kinds are resolved."""
+    """Copy the given trees (and their closure) from `source_path` into the
+    open profile.
+
+    `target_root` defaults to `target_path` (Н1: the guard never needs to be
+    asked for). `target_path` is the DESTINATION FILE for new records; it must
+    belong to the target's include: graph. Refusals — of the plan, of the
+    routing, or of the loader over the staged future — leave the target exactly
+    as it was: same bytes, same staged edits.
+    """
     if not tree_names:
         raise _fatal(_("no tree selected"),
                      _("tick at least one tree of the source profile"))
     source_data = _load_source(source_path)
-    target = Path(target_path)
-    target_data = _load_source(target) if target.exists() else {}
+    destination = Path(target_path)
+    root = Path(target_root) if target_root is not None else destination
+    graph_files = _graph_files(root)
+    if graph_files and destination.resolve() not in graph_files:
+        raise _fatal(
+            _("the destination {path} is not part of the target profile {root}")
+            .format(path=destination, root=root),
+            _("records written outside the include: graph would be invisible — "
+              "pick a file of that graph"))
+    target_data = _read_target(root)
 
     decision = None
     if on_collision is not None:
@@ -460,23 +604,29 @@ def import_trees(source_path: Any, tree_names: list[str], target_path: Any,
     if transform is not None:
         plan = transform(plan)
 
-    with format3_stamp_disabled():
-        _write_sections(target, plan)
+    owners = _owners(root)
+    routes = _routes(plan, owners, destination, target_data)
 
-    if target_root is not None:
-        from .config.format_version import current_format
+    snapshot = WORKING_SET.capture()
+    was_enabled = WORKING_SET.enabled
+    try:
+        with WORKING_SET.forced():
+            with format3_stamp_disabled():
+                _stage(routes)
+            if root.exists():
+                load_config(str(root))   # the REAL loader over the overlay
+    except Exception as error:  # noqa: BLE001 — any refusal undoes everything
+        WORKING_SET.restore(snapshot)
+        raise _fatal(
+            _("the imported trees would not load in the target: {error}")
+            .format(error=error),
+            _("nothing was written: the target still holds what it held before, "
+              "unsaved edits included")) from error
 
-        if current_format() >= 3:
-            from .config.loader import load_config
-
-            try:
-                load_config(str(Path(target_root)))
-            except Exception as error:  # noqa: BLE001 — any load failure fails it
-                raise _fatal(
-                    _("the imported trees do not load in the target: {error}")
-                    .format(error=error),
-                    _("the target {path} was written — fix the source or the "
-                      "target").format(path=target_root)) from error
+    if not was_enabled:
+        with format3_stamp_disabled():
+            _publish(routes)
+        WORKING_SET.restore(snapshot)
     logger.info(_(
         "imported {trees} tree(s) from {source}: {records}").format(
             trees=len(plan.payload.get("trees") or {}),

@@ -19450,3 +19450,40 @@ msgstr ""
 msgid "cannot import tree {tree!r}: node {ref!r} has kind {kind!r}, which the import does not handle"
 msgstr ""
 
+
+#: kicadstamp/tree_import.py
+msgid "an instance materializes a tree of its own name, so both would produce the same tree — rename one of them first"
+msgstr ""
+
+#: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "cannot import: {name!r} is a tree on one side and a tree instance declaration on the other"
+msgstr ""
+
+#: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "cannot overwrite {label} {name!r}: no file of the target defines it"
+msgstr ""
+
+#: kicadstamp/tree_import.py
+msgid "nothing was written: the target still holds what it held before, unsaved edits included"
+msgstr ""
+
+#: kicadstamp/tree_import.py
+msgid "records written outside the include: graph would be invisible — pick a file of that graph"
+msgstr ""
+
+#: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "the destination {path} is not part of the target profile {root}"
+msgstr ""
+
+#: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "the imported trees would not load in the target: {error}"
+msgstr ""
+
+#: kicadstamp/tree_import.py
+msgid "the target MATERIALIZES that record from a template, so an import cannot replace it — edit the template instead"
+msgstr ""
+

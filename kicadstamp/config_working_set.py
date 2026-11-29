@@ -91,6 +91,64 @@ class ConfigWorkingSet:
     def is_new(self, resolved: str) -> bool:
         return resolved in self._new
 
+    # ── snapshot / forced staging (the tree import, 29.11) ────────────────
+
+    def capture(self) -> dict:
+        """An opaque snapshot of the staged state — for a caller that stages its
+        own writes and must be able to put the set back EXACTLY as it was (a
+        refused tree import, plan_2026_11_29_import_trees_with_sheet_map, Т2а).
+        The user's own unsaved edits are part of that snapshot and survive.
+
+        Shallow on purpose: `stage_write` deep-copies a dict on the way IN and
+        nothing mutates a staged dict in place, so holding the same objects costs
+        nothing and cannot observe a later write."""
+        return {"staged": dict(self._staged), "new": set(self._new),
+                "deleted": set(self._deleted)}
+
+    def restore(self, snapshot: dict) -> None:
+        """Put the set back to `snapshot` (see `capture`).
+
+        Every path whose staged state DIFFERS from the snapshot gets its graph
+        cache dropped: a `load_config` that ran over the overlay cached the
+        FUTURE graph, and without the invalidation the next read would keep
+        showing the state we just discarded — a refusal would look like a
+        successful import. Listeners are notified, so the docks redraw what is
+        really staged (Д3: the import's success path is what makes the GUI see
+        it)."""
+        before = self._staged
+        after = snapshot["staged"]
+        changed = {p for p in set(before) | set(after)
+                   if before.get(p) != after.get(p)}
+        changed |= set(self._new) ^ set(snapshot["new"])
+        changed |= set(self._deleted) ^ set(snapshot["deleted"])
+        self._staged = dict(after)
+        self._new = set(snapshot["new"])
+        self._deleted = set(snapshot["deleted"])
+        for resolved in changed:
+            path = Path(resolved)
+            invalidate_path(path)
+            invalidate_graph_path(path)
+        if changed:
+            self._notify()
+
+    @contextmanager
+    def forced(self) -> Iterator[None]:
+        """Stage even when the set is OFF, for the duration of the block, and put
+        `enabled` back exactly as found — even on an exception.
+
+        A caller that must validate a future state needs its overlay to be
+        VISIBLE to every reader: `cached_file_read` honours staged content only
+        while `enabled`. `stage_write` itself never checks the flag, so turning
+        it on is enough; content staged inside the block STAYS staged after it
+        (only the flag is restored) — the GUI commits it with the user's Save,
+        while a caller that started with the set off publishes it itself."""
+        previous = self.enabled
+        self.enabled = True
+        try:
+            yield
+        finally:
+            self.enabled = previous
+
     # ── write side ───────────────────────────────────────────────────────
 
     def stage_write(self, path: Path, data: dict) -> None:

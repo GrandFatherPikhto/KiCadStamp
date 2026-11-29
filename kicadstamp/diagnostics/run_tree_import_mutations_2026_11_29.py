@@ -20,6 +20,12 @@ The contract the rows attack (`kicadstamp/tree_import.py` + `schema_instances.py
   М11  the closure loses the tree a `module` node names
   М12  the placed-by-target refusal is skipped (the target gets a partial write)
   М18  an overwrite takes the SOURCE uuid (Д1 broken)
+  М19  the preflight reads the destination file instead of the whole target graph
+  М20  an overwrite is written to the destination, not to the record's own file
+  М21  the future state is validated after the overlay was thrown away
+  М22  an anchor POINT counts as a placement (two trees may not share it)
+  М23  a loader refusal leaves the staged overlay behind
+  М24  `restore` keeps the graph cached over the discarded overlay
   K    cosmetic control (a comment must change nothing)
 
 Safeguards as in every harness here (rule 38): a template that does not match
@@ -43,11 +49,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 INSTANCES = "kicadstamp/schema_instances.py"
 IMPORT = "kicadstamp/tree_import.py"
+WORKING = "kicadstamp/config_working_set.py"
 
 SCHEMA_CELLS = "tests/test_schema_instances.py"
 IMPORT_CELLS = "tests/tree_import/test_tree_import.py"
+WORKING_CELLS = "tests/config/test_config_working_set.py"
 
-GUARDS = f"{SCHEMA_CELLS} {IMPORT_CELLS}"
+GUARDS = f"{SCHEMA_CELLS} {IMPORT_CELLS} {WORKING_CELLS}"
 
 
 def _only(expr: str, files: str = IMPORT_CELLS) -> str:
@@ -102,6 +110,57 @@ MUTATIONS = [
      "                    pass                   # MUTATION: the source uuid wins\n",
      ["test_z2_overwrite_keeps_the_uuid_so_the_target_tree_still_loads"],
      _only("z2_overwrite_keeps_the_uuid")),
+
+    ("М19 the preflight reads only the destination file", IMPORT,
+     "    target_data = _read_target(root)\n",
+     "    target_data = _read_target(destination)   # MUTATION: Н2 again\n",
+     ["test_a_root_owned_collision_is_seen_when_the_destination_is_an_included_file"],
+     _only("a_root_owned_collision_is_seen")),
+
+    ("М20 the overwrite is written to the destination", IMPORT,
+     "            path = owner or destination\n",
+     "            path = destination                     # MUTATION: Н2 again\n",
+     ["test_an_overwrite_updates_the_record_where_the_target_defines_it"],
+     _only("updates_the_record_where_the_target_defines_it")),
+
+    ("М21 the future state is validated after the discard", IMPORT,
+     "            if root.exists():\n"
+     "                load_config(str(root))   # the REAL loader over the overlay\n",
+     "            if root.exists():\n"
+     "                WORKING_SET.restore(snapshot)   # MUTATION: validate the disk\n"
+     "                load_config(str(root))\n",
+     ["test_an_import_into_an_open_project_stays_unsaved_but_visible"],
+     _only("stays_unsaved_but_visible")),
+
+    ("М22 an anchor point counts as a placement", IMPORT,
+     "    walk(tree.get(\"nodes\"))\n"
+     "    return refs\n",
+     "    walk(tree.get(\"nodes\"))\n"
+     "    _anchor = tree.get(\"anchor\")\n"
+     "    if isinstance(_anchor, dict) and _anchor.get(\"point\"):\n"
+     "        refs.append((\"points\", _anchor[\"point\"]))   # MUTATION: Н4 again\n"
+     "    return refs\n",
+     ["test_two_trees_may_share_an_anchor_point"],
+     _only("two_trees_may_share_an_anchor_point")),
+
+    ("М23 a loader refusal leaves the overlay behind", IMPORT,
+     "    except Exception as error:  # noqa: BLE001 — any refusal undoes everything\n"
+     "        WORKING_SET.restore(snapshot)\n",
+     "    except Exception as error:  # noqa: BLE001 — any refusal undoes everything\n"
+     "        pass                          # MUTATION: the overlay stays\n",
+     ["test_a_loader_refusal_after_staging_undoes_the_overlay_too"],
+     _only("loader_refusal_after_staging")),
+
+    ("М24 restore keeps the graph cached over the overlay", WORKING,
+     "        for resolved in changed:\n"
+     "            path = Path(resolved)\n"
+     "            invalidate_path(path)\n"
+     "            invalidate_graph_path(path)\n",
+     "        for resolved in changed:\n"
+     "            path = Path(resolved)\n"
+     "            invalidate_path(path)          # MUTATION: the graph cache stays\n",
+     ["test_restore_drops_the_graph_cached_over_the_discarded_overlay"],
+     _only("restore_drops_the_graph_cached", WORKING_CELLS)),
 
     ("K cosmetic control", IMPORT,
      "def record_identity(record: dict) -> Optional[str]:\n",

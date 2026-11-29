@@ -347,3 +347,73 @@ def test_note_skip_report_is_true_once_per_dirty_epoch(tmp_path, monkeypatch):
     WORKING_SET.clear()
     assert WORKING_SET.note_skip_report("format") is True
     assert WORKING_SET.note_skip_report("registry schema") is True
+
+
+# ── capture / restore / forced (Т2а of the tree-import plan, 29.11) ───────
+# A refused import must leave the set EXACTLY as it found it — the user's own
+# unsaved edits included — and a successful one must be VISIBLE (Д3: the GUI
+# sees it and the user's Save publishes it).
+
+def test_capture_restore_puts_the_staged_state_back(tmp_path, monkeypatch):
+    path = tmp_path / "cfg.sexp"
+    _write_sexp(path, {"cells": {"disk": {}}})
+    monkeypatch.setattr(WORKING_SET, "enabled", True)
+    merge_write(path, {"cells": {"user_edit": {}}}, section="cells")   # unsaved
+    snapshot = WORKING_SET.capture()
+
+    merge_write(path, {"cells": {"imported": {}}}, section="cells")    # future
+    assert "imported" in read_data(path)["cells"]
+
+    WORKING_SET.restore(snapshot)
+
+    assert set(read_data(path)["cells"]) == {"disk", "user_edit"}
+    assert WORKING_SET.is_dirty(), "the user's own edit is still staged"
+    WORKING_SET.clear()
+
+
+def test_restore_drops_the_graph_cached_over_the_discarded_overlay(tmp_path, monkeypatch):
+    """Without the invalidation the next `load_config` keeps handing back the
+    FUTURE graph — a refusal would then look like a successful import."""
+    from kicadstamp.config.loader import load_config
+
+    root = tmp_path / "root.sexp"
+    # CURRENT format on purpose: an older file would be LIFTED on disk by
+    # load_config's upgrade sweep, changing its mtime and busting the very
+    # graph cache this cell is about (measured while writing this cell).
+    root.write_text(dict_to_sexp({"cells": {"disk": {"uuid": "c-disk-tgt"}}}),
+                    encoding="utf-8")
+    monkeypatch.setattr(WORKING_SET, "enabled", True)
+    snapshot = WORKING_SET.capture()
+    merge_write(root, {"cells": {"imported": {}}}, section="cells")
+    assert "imported" in load_config(str(root))[0].cells       # cached future
+
+    WORKING_SET.restore(snapshot)
+
+    assert "imported" not in load_config(str(root))[0].cells
+    WORKING_SET.clear()
+
+
+def test_forced_stages_while_the_set_is_off_and_restores_the_flag(tmp_path):
+    """`forced()` is what lets a caller with the set OFF validate a future state
+    the way the GUI does: staged content becomes visible without leaving the
+    singleton switched on afterwards."""
+    path = tmp_path / "cfg.sexp"
+    _write_sexp(path, {"cells": {"disk": {}}})
+    assert WORKING_SET.enabled is False
+
+    with WORKING_SET.forced():
+        assert WORKING_SET.enabled is True
+        merge_write(path, {"cells": {"staged": {}}}, section="cells")
+        assert "staged" in read_data(path)["cells"]            # visible
+        assert "staged" not in _read_sexp(path)["cells"]       # nothing on disk
+
+    assert WORKING_SET.enabled is False, "the flag is restored"
+    assert "staged" not in read_data(path)["cells"], "reads the disk again"
+    WORKING_SET.clear()
+
+
+def test_forced_restores_the_flag_even_when_the_block_raises(tmp_path):
+    with pytest.raises(RuntimeError):
+        with WORKING_SET.forced():
+            raise RuntimeError("boom")
+    assert WORKING_SET.enabled is False

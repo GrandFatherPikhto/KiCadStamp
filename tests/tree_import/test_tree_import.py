@@ -22,6 +22,8 @@ import pytest
 
 from kicadstamp.config.loader import load_config
 from kicadstamp.config.sexp_format import dict_to_sexp, sexp_to_dict
+from kicadstamp.config_working_set import WORKING_SET, format3_stamp_disabled
+from kicadstamp.config_writer import merge_write, read_data
 from kicadstamp.exceptions import ValidationError
 from kicadstamp.tree_import import import_trees, plan_import, tree_closure
 
@@ -310,4 +312,224 @@ def test_k_every_refusal_leaves_the_target_byte_identical(tmp_path, scenario):
     with pytest.raises(ValidationError):
         import_trees(source, ["Main"], target, on_collision=callback)
 
+    assert target.read_bytes() == before
+
+
+# ── Т2а: Н1–Н4 of the Codex acceptance, and Д3 (staged, visible) ──────────
+
+def _target_with_instance_named_main() -> dict:
+    """A loadable target whose DECLARATION materializes a tree called `Main`."""
+    return {
+        "layer": "F.Cu",
+        "cells": {"leaf": {"uuid": "c-leaf-tgt", "layer": "F.Cu",
+                           "components": []}},
+        "entities": [{"uuid": "e-tpl-tgt", "name": "E_TPL", "cell": "leaf",
+                      "cell_uuid": "c-leaf-tgt"}],
+        "trees": [{"name": "Template",
+                   "nodes": [{"ref": "E_TPL", "kind": "placement",
+                              "ref_uuid": "e-tpl-tgt", "xy": [0.0, 0.0]}]}],
+        "tree_instances": [{"template": "Template", "name": "Main",
+                            "sheet": "ArmA",
+                            "root": {"ref": "E_TPL", "ref_uuid": "e-tpl-tgt"}}],
+    }
+
+
+def _split_target(tmp_path):
+    """`child.sexp` defines the whole target; `root.sexp` only includes it."""
+    child = _write(tmp_path / "child.sexp", _target_graph())
+    root = _write(tmp_path / "root.sexp", {"include": ["child.sexp"]})
+    return root, child
+
+
+def test_a_tree_name_cannot_take_an_instance_name(tmp_path):
+    """Н1: `trees` and `tree_instances` share ONE namespace — an instance
+    materializes a tree of its name. Both profiles load on their own; the import
+    refuses before anything is staged, and the target stays loadable."""
+    source = _write(tmp_path / "source.sexp", _source_graph())
+    target = _write(tmp_path / "target.sexp", _target_with_instance_named_main())
+    load_config(str(source))
+    load_config(str(target))
+    before = target.read_bytes()
+
+    with pytest.raises(ValidationError) as exc:
+        import_trees(source, ["Main"], target)
+    assert "tree instance declaration on the other" in str(exc.value)
+
+    assert target.read_bytes() == before
+    load_config(str(target))
+
+
+def test_an_overwrite_updates_the_record_where_the_target_defines_it(tmp_path):
+    """Н2: an overwrite goes to the FILE that defines the record, never to the
+    destination — appending it to the root would create a duplicate key."""
+    source = _write(tmp_path / "source.sexp", _source_graph())
+    root, child = _split_target(tmp_path)
+    child_before = child.read_bytes()
+
+    import_trees(source, ["Main"], root,
+                 on_collision=lambda collisions: "overwrite")
+
+    child_data = _read(child)
+    assert child_data["cells"]["leaf"]["uuid"] == "c-leaf-tgt"       # Д1, in place
+    assert _by_name(child_data["entities"], "E_MAIN")["cluster"] == "SWITCH"
+    root_data = _read(root)
+    assert "leaf" not in (root_data.get("cells") or {}), "no duplicate in the root"
+    assert "E_SW" in {e["name"] for e in root_data["entities"]}, (
+        "a NEW record goes to the destination file")
+    cfg, _ctx = load_config(str(root))
+    assert {t.name for t in cfg.trees} >= {"Main", "Switch_A", "Extra"}
+    assert child.read_bytes() != child_before
+
+
+def test_a_root_owned_collision_is_seen_when_the_destination_is_an_included_file(
+        tmp_path):
+    """Н2, second branch: the destination is an INCLUDED file while the colliding
+    records live in the root. The preflight reads the whole graph, the overwrite
+    updates the root, and the included file receives only what is new."""
+    source = _write(tmp_path / "source.sexp", _source_graph())
+    child = _write(tmp_path / "child.sexp", {"cells": {}})
+    root_data = dict(_target_graph())
+    root_data["include"] = ["child.sexp"]
+    root = _write(tmp_path / "root.sexp", root_data)
+
+    import_trees(source, ["Main"], child, target_root=root,
+                 on_collision=lambda collisions: "overwrite")
+
+    assert _read(root)["cells"]["leaf"]["uuid"] == "c-leaf-tgt"
+    child_data = _read(child)
+    assert "leaf" not in (child_data.get("cells") or {}), "not duplicated"
+    assert "E_SW" in {e["name"] for e in child_data["entities"]}
+    cfg, _ctx = load_config(str(root))
+    assert any(t.name == "Switch_A" for t in cfg.trees)
+
+
+def test_unsaved_target_changes_participate_and_survive_a_refusal(tmp_path,
+                                                                  monkeypatch):
+    """Н3: the target is read the way the GUI sees it. The staged records ARE
+    collisions, so the import refuses; the staged content — the user's own edit
+    included — is exactly what it was."""
+    source = _write(tmp_path / "source.sexp", _source_graph())
+    target = _write(tmp_path / "target.sexp", {"layer": "F.Cu"})
+    monkeypatch.setattr(WORKING_SET, "enabled", True)
+    staged = _target_graph()
+    staged["cells"]["user_cell"] = {"uuid": "c-user-tgt", "layer": "F.Cu",
+                                    "components": []}
+    WORKING_SET.stage_write(target, staged)
+    snapshot = WORKING_SET.capture()
+
+    with pytest.raises(ValidationError) as exc:
+        import_trees(source, ["Main"], target)
+    assert "already exists in the target profile" in str(exc.value)
+
+    assert WORKING_SET.capture() == snapshot, "staged state untouched"
+    assert "user_cell" in read_data(target)["cells"]
+    assert "leaf" not in (_read(target).get("cells") or {}), "nothing on disk"
+    load_config(str(target))
+    WORKING_SET.clear()
+
+
+def test_an_import_into_an_open_project_stays_unsaved_but_visible(tmp_path,
+                                                                  monkeypatch):
+    """Д3: with the working set on (the GUI) a successful import is STAGED — the
+    Save publishes it — and the docks' own readers see it at once."""
+    source, target = _pair(tmp_path)
+    monkeypatch.setattr(WORKING_SET, "enabled", True)
+    disk_before = target.read_bytes()
+
+    import_trees(source, ["Main"], target,
+                 on_collision=lambda collisions: "overwrite")
+
+    assert target.read_bytes() == disk_before, "nothing published: Save does it"
+    assert "E_SW" in {e["name"] for e in read_data(target)["entities"]}
+    cfg, _ctx = load_config(str(target))
+    assert any(t.name == "Switch_A" for t in cfg.trees)
+    WORKING_SET.clear()
+
+
+def _duplicate_one_uuid(plan):
+    """A transform that hands one uuid to two DIFFERENT sections — the writer's
+    per-section upserts cannot see it, so the format-3 graph check is the only
+    thing that can catch it (a transform is a public hook: Т3 will use it)."""
+    plan.payload["cells"]["nest"]["uuid"] = plan.payload["entities"]["E_SW"]["uuid"]
+    return plan
+
+
+def test_a_loader_refusal_after_staging_undoes_the_overlay_too(tmp_path,
+                                                               monkeypatch):
+    """The future state is validated by the REAL loader AFTER the records are
+    staged. Its refusal must put the overlay back — bytes alone are not enough:
+    a half-applied staged graph would make the next load fail."""
+    source, target = _pair(tmp_path)
+    monkeypatch.setattr(WORKING_SET, "enabled", True)
+    with format3_stamp_disabled():
+        merge_write(target, {"cells": {"user_cell": {"uuid": "c-user-tgt",
+                                                     "layer": "F.Cu",
+                                                     "components": []}}},
+                    section="cells")
+    snapshot = WORKING_SET.capture()
+    before = target.read_bytes()
+
+    with pytest.raises(ValidationError) as exc:
+        import_trees(source, ["Main"], target,
+                     on_collision=lambda collisions: "skip",
+                     transform=_duplicate_one_uuid)
+    assert "uuid" in str(exc.value).lower()
+
+    assert target.read_bytes() == before
+    assert WORKING_SET.capture() == snapshot, "the overlay is exactly as before"
+    assert "user_cell" in read_data(target)["cells"], "the user's edit survived"
+    load_config(str(target))
+    WORKING_SET.clear()
+
+
+def _anchor_sharing_source() -> dict:
+    """One tree standing on the SAME `Origin` the target's tree uses."""
+    return {
+        "layer": "F.Cu",
+        "cells": {"leaf": {"uuid": "c-leaf-src", "layer": "F.Cu",
+                           "components": []}},
+        "points": {"Origin": {"uuid": "p-origin-src", "xy": [0.0, 0.0]}},
+        "entities": [{"uuid": "e-new-src", "name": "E_NEW", "cell": "leaf",
+                      "cell_uuid": "c-leaf-src"}],
+        "trees": [{"name": "New",
+                   "anchor": {"point": "Origin", "point_uuid": "p-origin-src"},
+                   "nodes": [{"ref": "E_NEW", "kind": "placement",
+                              "ref_uuid": "e-new-src", "xy": [0.0, 0.0]}]}],
+    }
+
+
+def test_two_trees_may_share_an_anchor_point(tmp_path):
+    """Н4: an anchor POINT is a dependency, not a placement — two trees standing
+    on `Origin` is a healthy config (the control is the real load)."""
+    source = _write(tmp_path / "source.sexp", _anchor_sharing_source())
+    target = _write(tmp_path / "target.sexp", _target_graph())
+
+    import_trees(source, ["New"], target,
+                 on_collision=lambda collisions: "skip")
+
+    cfg, _ctx = load_config(str(target))
+    assert {t.name for t in cfg.trees} >= {"Main", "New"}
+    new = _by_name(_read(target)["trees"], "New")
+    assert new["anchor"]["point_uuid"] == "p-origin-tgt"
+
+
+def test_a_shared_anchor_point_is_not_a_placement_but_a_point_node_is(tmp_path):
+    """Н4, the other half: an explicit `kind=point` NODE places the record, so a
+    second one is refused — same rule as any other placed record."""
+    target_data = _target_graph()
+    target_data["trees"][0]["nodes"].append(
+        {"ref": "Origin", "kind": "point", "ref_uuid": "p-origin-tgt"})
+    target = _write(tmp_path / "target.sexp", target_data)
+    source_data = _anchor_sharing_source()
+    source_data["trees"][0]["nodes"].append(
+        {"ref": "Origin", "kind": "point", "ref_uuid": "p-origin-src"})
+    source = _write(tmp_path / "source.sexp", source_data)
+    load_config(str(target))          # both are healthy on their own
+    load_config(str(source))
+    before = target.read_bytes()
+
+    with pytest.raises(ValidationError) as exc:
+        import_trees(source, ["New"], target,
+                     on_collision=lambda collisions: "skip")
+    assert "already placed by the target's tree 'Main'" in str(exc.value)
     assert target.read_bytes() == before
