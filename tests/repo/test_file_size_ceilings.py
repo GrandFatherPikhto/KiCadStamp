@@ -81,7 +81,9 @@ CEILINGS = {
     "kicadstamp/apply_pipeline.py": 1149,
     # 1461 → 1456 (plan_2026_11_19_mirrored_reread_copper_layer): the layer rule moved
     # into `CellFrame.layer_to_cell` and the three old explanations shrank to match.
-    "kicadstamp/cell_geometry_refresh.py": 1456,
+    # 1456 → 1443 (plan_2026_11_29_refresh_existing_component_sides): the component
+    # slot's SIDE moved into `kicadstamp/cell_slot_side.py` (new and existing slots).
+    "kicadstamp/cell_geometry_refresh.py": 1443,
     "kicadstamp/channel_copy.py": 947,
     "kicadstamp/config/entries.py": 1573,
     "kicadstamp/config/models.py": 1149,

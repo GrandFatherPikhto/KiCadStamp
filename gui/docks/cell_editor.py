@@ -91,13 +91,12 @@ from kicadstamp.cell_geometry_refresh import (
     build_refresh_plan,
     plan_has_work,
 )
-from kicadstamp.cell_instance import resolve_context_footprints
+from kicadstamp.cell_slot_side import apply_component_updates
 from kicadstamp.cell_placement_copy import build_placement_copy_plan, donor_candidates_for
-from kicadstamp.constants import ROLE_FIELD_NAME
 from kicadstamp.config import (load_cell, load_cell_placement, load_template_component_slot,
                                load_template_track, load_template_via)
 from kicadstamp.domain.board import Footprint, Track, Via
-from kicadstamp.exceptions import ValidationError, format_fatal_error
+from kicadstamp.exceptions import ValidationError
 from kicadstamp.i18n import _
 from kicadstamp.explode_transfer import apply_transfers
 
@@ -110,7 +109,7 @@ from ..board_layers import (
 )
 from ..worker import start_long_op
 from ..connection import worker_timeout_ms
-from ..select_cell_copper import run_select_cell_worker, select_identified_refs
+from ..select_cell_copper import run_select_cell_worker
 from ..subtract_copper import SubtractWiring
 from ..entity.address import read_instance_of, read_instance_or_report
 from .explode_page import adapter_of
@@ -1923,11 +1922,12 @@ class CellDock(QWidget):
         SAME dict objects (plan records ARE those dicts), APPEND the brand-new
         via/track records, DROP the records with no live counterpart (H.2.3), write a
         transferred v2 anchor role (Д-2), then refresh tables + autostage."""
-        updated = 0
-        for record, new_geo in (plan.component_updates + plan.via_updates
-                                + plan.track_updates):
+        # С1: a component slot's SIDE goes through ONE helper (an equal side REMOVES
+        # the stale override, see kicadstamp/cell_slot_side.py).
+        updated = apply_component_updates(plan)
+        for record, new_geo in (plan.via_updates + plan.track_updates):
             record.update(new_geo)
-            updated += 1
+        updated += len(plan.via_updates) + len(plan.track_updates)
         # N: a nested clone_placement's update carries ONLY the keys that
         # changed, and a DEFAULT value must be REMOVED rather than stored (the
         # nested editor's own dict convention: xy omitted at (0,0), rotation

@@ -64,15 +64,15 @@ from typing import Any
 from .cell_frame import (CellFrame, fit_cell_frame, frame_for_live_selection,
                          frame_warnings, instance_mirror,
                          reference_relative_pairs)
+from .cell_slot_side import apply_component_update, component_geo
 from .cell_origin import (cell_zero_slot_role, mount_of, plan_components,
                           refresh_origin, require_measurable_origin)
 from .frame_node_pose import FrameReadContext, follow_the_tree_node
 from .cluster_matching import cluster_prefix_match
-from .config import Cell, load_cell_placement
+from .config import load_cell_placement
 from .constants import ROLE_FIELD_NAME
 from .domain.board import Footprint, Track, Via
-from .domain.geometry import BoardLayer, Vector2
-from .exceptions import (ValidationError, format_fatal_error, format_read_fatal)
+from .exceptions import ValidationError, format_read_fatal
 from .geometry.cell_anchor import cell_mount_offset
 from .geometry.clone_geometry import clone_layout_origin
 from .i18n import _
@@ -254,19 +254,6 @@ def _track_new_geo(live: Track, frame: CellFrame) -> dict:
         "end_along_mm": round(ex, 4),
         "end_across_mm": round(ey, 4),
         "width_mm": round(live.width_mm, 4),
-    }
-
-
-def _component_new_geo(fp: Footprint, frame: CellFrame) -> dict:
-    """The slot's geometry in the cell's frame — offsets through the inverse
-    transform AND the angle expressed as (live angle - theta, mirrored rule),
-    never `fp.angle_deg` as-is (J.1: the placement rotation used to be baked
-    into the cell and applied a second time by the next Redraw)."""
-    along, across = frame.point_to_cell(fp.position.x / MM, fp.position.y / MM)
-    return {
-        "offset_along_mm": round(along, 4),
-        "offset_across_mm": round(across, 4),
-        "angle_deg": frame.angle_to_cell(fp.angle_deg),
     }
 
 
@@ -536,6 +523,9 @@ class RefreshPlan:
     # the cell's anchor role (its part was renamed on the board) — the CellDock must
     # WRITE it, or the very next read of the same cell refuses.
     new_anchor_role: str | None = None
+    # The cell's own copper layer, as the plan saw it: the APPLY side needs it to
+    # decide whether a component's side is an override or the cell's own (С1).
+    cell_layer: str | None = None
 
 
 def plan_has_work(plan) -> bool:
@@ -1004,7 +994,8 @@ def build_refresh_plan(components: list[dict], vias: list[dict], tracks: list[di
         ref_to_fp = {fp.ref: fp for fp in footprints}
         for rec in matched:
             fp = ref_to_fp[role_to_ref[rec["role"]]]
-            component_updates.append((rec, _component_new_geo(fp, frame)))
+            # С1: an EXISTING slot gets its side too — ONE normalization, see cell_slot_side.
+            component_updates.append((rec, component_geo(fp, frame, cell_layer)))
 
     # Н4.2 (reconcile): the instance's role set is authoritative — a role the
     # cell lacks becomes a NEW component record, a cell role the instance lacks
@@ -1020,13 +1011,8 @@ def build_refresh_plan(components: list[dict], vias: list[dict], tracks: list[di
             if fp is None:
                 continue
             record: dict = {"role": role}
-            record.update(_component_new_geo(fp, frame))
-            # `layer` only when the side differs from the cell's own (the extractor's
-            # rule; Ф4: CellDock always sends a value). The side is the CELL's frame
-            # (`CellFrame.layer_to_cell`) — a mirrored instance's own layer is its side.
-            live_layer = frame.layer_to_cell(layer_to_str(fp.layer))
-            if cell_layer is not None and live_layer != cell_layer:
-                record["layer"] = live_layer
+            apply_component_update(record, component_geo(fp, frame, cell_layer),
+                                   cell_layer)
             new_component_records.append(record)
         missing_roles = {r for r in cell_roles if r and r not in role_to_ref}
         if missing_roles:
@@ -1154,6 +1140,7 @@ def build_refresh_plan(components: list[dict], vias: list[dict], tracks: list[di
         new_component_records=new_component_records,
         removed_component_records=removed_component_records,
         new_anchor_role=transfer[0] if transfer else None,
+        cell_layer=cell_layer,
     )
 
 

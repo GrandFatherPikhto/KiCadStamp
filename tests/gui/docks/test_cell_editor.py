@@ -16,7 +16,7 @@ import pytest
 import gui.docks.cell_editor as cell_editor_mod
 from gui.board_layers import ALL_COPPER_LAYERS, remember_read_layers
 from gui.docks.cell_editor import CellDock
-from kicadstamp.cell_geometry_refresh import RefreshPlan, build_refresh_plan
+from kicadstamp.cell_geometry_refresh import RefreshPlan
 from kicadstamp.config import load_template_via
 from kicadstamp.config.sexp_format import dict_to_sexp, sexp_to_dict
 from kicadstamp.domain.board import Footprint, Track, Via
@@ -1209,6 +1209,33 @@ def test_apply_refresh_plan_removes_exactly_the_plan_records(main_window,
     assert staged == [True]
 
 
+def test_apply_refresh_plan_writes_a_component_side_through_the_core_helper(
+        main_window, tmp_path, monkeypatch):
+    """С1 of plan_2026_11_29_refresh_existing_component_sides: the GUI applies a
+    component's SIDE through the core helper — a side equal to the cell's own
+    REMOVES the stale override (the F→B defect), a different one is kept, and the
+    side-only change is staged at once."""
+    from kicadstamp.cell_geometry_refresh import RefreshPlan
+
+    dock, _ = _make_dock(main_window, tmp_path, _loaded_cell_data())
+    dock.load_entry("t")
+    record = dock._components[0]
+    record["layer"] = "B.Cu"                       # a stale override
+    staged = []
+    monkeypatch.setattr(dock, "_autostage", lambda: staged.append(True))
+
+    geometry = {"offset_along_mm": 0.0, "offset_across_mm": 0.0, "angle_deg": 0.0}
+    dock._apply_refresh_plan(RefreshPlan(
+        [(record, dict(geometry, layer="F.Cu"))], [], [], cell_layer="F.Cu"))
+    assert "layer" not in record, "the stale override is REMOVED, not overwritten"
+    assert staged == [True], "a side-only change is a change"
+
+    dock._apply_refresh_plan(RefreshPlan(
+        [(record, dict(geometry, layer="B.Cu"))], [], [], cell_layer="F.Cu"))
+    assert record["layer"] == "B.Cu", "a different side is kept"
+    assert staged == [True, True]
+
+
 def test_finish_refresh_reports_each_added_and_removed_record(main_window,
                                                               tmp_path,
                                                               monkeypatch):
@@ -1430,7 +1457,6 @@ def test_refresh_additive_appends_new_copper_and_updates_existing(
     dock, _ = _make_dock(main_window, tmp_path, _loaded_cell_data())
     dock.load_entry("t")
     existing_via = dock._vias[0]
-    via_snapshot = dict(existing_via)
     orig_cap = next(c for c in dock._components if c["role"] == "CAP")
 
     # Live: ORIG (origin) + CAP moved, the existing GND via's live counterpart

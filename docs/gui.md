@@ -2929,19 +2929,32 @@ change you made by hand in one physical instance back into the shared template, 
 to every instance. Select the whole cluster on the board first, then run it.
 
 Only the geometric numbers change. `role`, `net_template`/`net_template_pad`/
-`net_template_same_as_role`, `net_from_role`/`net_from_role_pad`, `params`, `layer` and any other
-semantic key are copied over untouched — this is explicitly NOT a re-extract, and it never guesses a
-net. The origin is the cell's single zero-offset (local `(0,0)`) component, resolved live from the
-selection. Vias/tracks are matched by resolved net (a `net_from_role` via/track via its role's real
-pad, a plain literal as-is); a parametrized literal net (a `{placeholder}` written at extract time)
-is matched by its SHAPE, not by guessing the parameter value; a `net: null` via/track (rule-net
-convention) is matched by pure position against whatever copper the named nets left unclaimed.
+`net_template_same_as_role`, `net_from_role`/`net_from_role_pad`, `params` and any other semantic
+key are copied over untouched — this is explicitly NOT a re-extract, and it never guesses a net.
+The CELL's own `layer:` is such a key; a COMPONENT slot's `layer:` is geometry (the part's SIDE —
+see the 2026-11-29 update below). The origin is the cell's single zero-offset (local `(0,0)`)
+component, resolved live from the selection. Vias/tracks are matched by resolved net (a
+`net_from_role` via/track via its role's real pad, a plain literal as-is); a parametrized literal
+net (a `{placeholder}` written at extract time) is matched by its SHAPE, not by guessing the
+parameter value; a `net: null` via/track (rule-net convention) is matched by pure position against
+whatever copper the named nets left unclaimed.
 TRACKS are further grouped by their effective copper layer (`layer:` on the record, else the cell's own
 `layer:`) since 2026-09-10 — an F.Cu record is never paired with a B.Cu live track of the same net, and
 a NEW track record keeps its `layer:` key when the live track sits on the other side. The pairing is
 globally nearest (both endpoints, orientation-free) with a deterministic tie-break, so the outcome does
 not depend on the order records happen to sit in the file. A missing/extra component role stays a fatal
 — that check is what catches a partial/foreign selection BEFORE any copper disappears.
+
+**UPDATE 2026-11-29 (С1 of plan_2026_11_29_refresh_existing_component_sides):** a COMPONENT
+slot's side is part of the geometry. A record's own `layer:` means «this part stands on the side
+OTHER than the cell's own»; it used to be neither updated nor removed, so a part that moved F→B
+kept saying F and every clone put it back on F (live: HP-Channel-v099, DESAT/SWITCH after the
+parts were moved to B.Cu). The re-read now writes the side normalized in the SAME cell frame as
+the offsets (`CellFrame.layer_to_cell` — the accepted 19.11 mirror rule) and keeps `layer:` ONLY
+when it differs from the cell's own: an equal side is REMOVED, not overwritten, and that side-only
+change counts as a change (it is staged at once). The CELL's canonical `layer:` never moves, a
+fully mirrored instance is normalized by the frame, and with the cell's side unknown nothing is
+invented. An existing profile is not rewritten by the fix itself — re-read the cluster to apply it.
 
 Since 2026-09-05, live via/track copper the cell's current records do not describe is ADDED to the cell
 as NEW records (the drawn-copper case — a cell saved before the copper was routed, then re-read after
