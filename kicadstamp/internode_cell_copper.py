@@ -43,6 +43,14 @@ map answers «does this uuid belong to a cell», and the key's uuid may well sit
 `CopperUnit.pads` is the record's SIGNATURE (`capture_unit` builds `pads:` from it) and is never
 touched — the re-read has to find the existing record by that signature. `track_pads`/`via_pads`
 are aligned 1:1 with `tracks`/`vias` and are filtered WITH them.
+
+`area_context` / `filter_units` / `cut_unselected` are the SELECTION half (И1 of
+plan_2026_11_29_internode_select_reread_context): «Select inter-node copper» has already
+subtracted the cell copper from what it selects, so a re-read over that selection used to split a
+path whose middle was gone — the pads behind it became unreachable and the signature shrank. The
+cell copper now comes back as CONNECTIVITY CONTEXT: it re-joins the geometry split, the record
+keeps the full signature, and only the SELECTED pieces become its geometry. A unit the selection
+never touches produces nothing at all — no record, no `missing`, no cell-copper count.
 """
 import dataclasses
 from dataclasses import dataclass, field
@@ -52,9 +60,14 @@ from .cell_copper_place import instance_frame, place_pass
 from .i18n import _
 
 __all__ = [
+    "AreaContext",
     "CellCopperMap",
+    "apply_cell_copper",
+    "area_context",
     "cut_cell_copper",
+    "cut_unselected",
     "duplicate_line",
+    "filter_units",
     "live_board_copper",
     "registry_snapshot",
     "report_line",
@@ -302,7 +315,8 @@ def cut_cell_copper(unit, owned: Iterable[str]) -> tuple:
                                track_pads=track_pads, via_pads=via_pads), given
 
 
-def subtract_units(adapter, cfg, tree, config_path, units, *, sheet_names=None) -> tuple:
+def subtract_units(adapter, cfg, tree, config_path, units, *, sheet_names=None,
+                   mapping=None) -> tuple:
     """Give the CELL copper back to the cells before either door sees the units.
 
     Rule (plan_2026_10_23_internode_without_cell_copper §2): the classification stays pad-to-pad,
@@ -313,13 +327,19 @@ def subtract_units(adapter, cfg, tree, config_path, units, *, sheet_names=None) 
     `config_path is None` is "no profile": nothing is subtracted and the warning says so — never
     silent, because a silently unchanged run is exactly how the defect looked.
 
+    `mapping` is the run's ALREADY-TAKEN ownership, when the caller had to compute it anyway (И1:
+    a narrowed area needs the cell copper as connectivity context BEFORE the split). Passing it is
+    the point — a second `tree_cell_copper` could answer differently and then subtract copper the
+    context kept in the path.
+
     Returns `(kept units, the map, pieces given back, pieces that were cell copper entirely, the
     report lines, the dropped units)`. The lines go into the caller's warning list, which is what
     both doors print; the dropped units are returned so the RE-READ can tell an entry that now
     duplicates a cell's copper from one whose copper is gone (cell copper is on the board).
     """
-    mapping = tree_cell_copper(adapter, cfg, config_path, tree,
-                               sheet_names=sheet_names)
+    if mapping is None:
+        mapping = tree_cell_copper(adapter, cfg, config_path, tree,
+                                   sheet_names=sheet_names)
     lines = list(mapping.warnings)
     if config_path is None:
         return list(units), mapping, 0, 0, lines, []
@@ -341,6 +361,134 @@ def subtract_units(adapter, cfg, tree, config_path, units, *, sheet_names=None) 
     if line:
         lines.append(line)
     return kept, mapping, given_total, whole, lines, dropped
+
+
+# ── the SELECTION's context (И1 of plan_2026_11_29_internode_select_reread_context) ──
+
+@dataclass
+class AreaContext:
+    """A tree's cell copper offered as CONNECTIVITY CONTEXT to a narrowed area.
+
+    A SELECTION has already lost the cell copper — "Select inter-node copper" subtracted it — so
+    a re-read over that selection splits a path whose middle is gone: the pads behind the
+    subtracted pieces become unreachable and the record's signature shrinks. `items` re-join the
+    geometry split ONLY to restore that path; `selected` is what the user actually chose and the
+    only copper allowed into a record's geometry. `mapping` travels so the subtraction that
+    follows uses the SAME ownership, never a second answer.
+    """
+
+    mapping: CellCopperMap
+    items: list = field(default_factory=list)
+    selected: set = field(default_factory=set)
+
+    def merged(self, area_items) -> list:
+        """The area's items plus the context pieces it LACKS, deduplicated by uuid.
+
+        On a whole-board area nothing is added (the cell copper is already there); on a selection
+        the subtracted pieces come back. The AREA's own object wins — its geometry is the caller's
+        reading of the board. An EMPTY area stays empty: there is no path to restore, and the
+        context must not turn a no-op into a pad-geometry demand."""
+        area_items = list(area_items)
+        if not area_items:
+            return []
+        seen = {getattr(item, "uuid", None) for item in area_items}
+        return [*area_items, *(item for item in self.items
+                               if getattr(item, "uuid", None) not in seen)]
+
+
+def area_context(adapter, cfg, tree, config_path, area_items, *,
+                 sheet_names=None, live=None) -> AreaContext:
+    """The context for ONE area — one ownership computation, one board read.
+
+    The map is `tree_cell_copper` itself (registry key AND place; no second ownership rule), and
+    `live` is read ONCE when the caller has not read the board yet. Pieces are collected for
+    CONNECTIVITY only: every live track/via whose uuid that map proved. With no profile the map
+    is the empty one (its warning travels through `subtract_units`) and the board is not read."""
+    selected = {getattr(item, "uuid", None) for item in area_items}
+    selected.discard(None)
+    if config_path is None:
+        return AreaContext(mapping=tree_cell_copper(adapter, cfg, None, tree,
+                                                    sheet_names=sheet_names),
+                           selected=selected)
+    if live is None:
+        live = live_board_copper(adapter)
+    mapping = tree_cell_copper(adapter, cfg, config_path, tree,
+                               sheet_names=sheet_names, live=live)
+    items = [item for kind in ("track", "via")
+             for item in (live.get(kind) or ())
+             if getattr(item, "uuid", None) in mapping.uuids]
+    return AreaContext(mapping=mapping, items=items, selected=selected)
+
+
+def cut_unselected(unit, keep: Iterable[str]):
+    """The unit with ONLY the copper `keep` names — the mirror of `cut_cell_copper`.
+
+    `pads` is the FULL signature (the classifier met the whole, context-merged unit, and the
+    re-read must match the existing record by that signature); only the GEOMETRY is narrowed."""
+    keep = keep if isinstance(keep, (set, frozenset)) else set(keep or ())
+    foreign = {getattr(item, "uuid", None) for item in (*unit.tracks, *unit.vias)}
+    return cut_cell_copper(unit, foreign - keep)[0]
+
+
+def filter_units(units, context, classify) -> tuple:
+    """Classify the (context-merged) units of ONE area — THE loop both doors share.
+
+    `context` None is the historical whole-area loop: every INTERNODE unit is kept, every other
+    verdict is counted by its name. With a context the narrowed-area contract is enforced:
+
+      * a unit the selection does not touch is CONTEXT ONLY — no record, never `missing`, and
+        NOT counted as cell copper (its pieces were never in the area);
+      * a touched unit is classified on its FULL geometry, then TRIMMED to the selected pieces:
+        cell copper restores the path, it never enters the record, and an unselected FREE bridge
+        is not used either (only cell copper is context at all — the area is never widened);
+      * a touched unit the trim leaves empty was cell copper ENTIRELY — the historical
+        `cell_only` counter, which the report already explains.
+
+    Returns `(kept, discarded_by_verdict, context_only)`.
+    """
+    from .internode_copper import CopperVerdict   # lazy: keep this module's load graph narrow
+
+    kept: list = []
+    discarded: dict = {}
+    context_only = 0
+    for unit in units:
+        if context is not None and not any(
+                getattr(item, "uuid", None) in context.selected
+                for item in (*unit.tracks, *unit.vias)):
+            context_only += 1
+            continue
+        verdict = classify(unit)
+        if verdict is not CopperVerdict.INTERNODE:
+            discarded[verdict.value] = discarded.get(verdict.value, 0) + 1
+            continue
+        if context is not None:
+            trimmed = cut_unselected(unit, context.selected)
+            if not trimmed.tracks and not trimmed.vias:
+                context_only += 1
+                continue
+            unit = trimmed
+        kept.append(unit)
+    return kept, discarded, context_only
+
+
+def apply_cell_copper(adapter, cfg, tree, config_path, units, *, sheet_names=None,
+                      mapping=None, pad_label=None) -> tuple:
+    """`subtract_units` plus the dropped pieces' SIGNATURES — the ONE cell-copper block.
+
+    `mapping` is REUSED when the run already took the ownership (a narrowed area needs it as
+    context, and a second computation could answer differently); `pad_label` maps a PadRef to the
+    stored signature label (the caller owns the component map), None keeping the raw refs.
+    Returns `(kept, map, given, whole, lines, signatures)` — `signatures` is what lets the re-read
+    tell «duplicates cell copper» from «gone from the board»."""
+    kept, used, given, whole, lines, dropped = subtract_units(
+        adapter, cfg, tree, config_path, units, sheet_names=sheet_names,
+        mapping=mapping)
+    if pad_label is None:
+        signatures = {frozenset(unit.pads) for unit in dropped}
+    else:
+        signatures = {frozenset(pad_label(p) for p in unit.pads)
+                      for unit in dropped}
+    return kept, used, given, whole, lines, signatures
 
 
 def duplicate_line(identity: str) -> str:

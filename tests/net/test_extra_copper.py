@@ -124,9 +124,12 @@ def test_b_an_inter_node_piece_is_refused_not_taken():
 
 def test_v_a_cell_owned_piece_is_refused_with_the_cell_name(monkeypatch):
     board, fps, items = _stub_area()
+    # `mapping=` is the run's already-taken ownership (И1 of
+    # plan_2026_11_29_internode_select_reread_context) — a double must accept it.
     monkeypatch.setattr(
         "kicadstamp.internode_cell_copper.subtract_units",
-        lambda adapter, cfg, tree, config_path, units, *, sheet_names=None:
+        lambda adapter, cfg, tree, config_path, units, *, sheet_names=None,
+               mapping=None:
         (list(units), CellCopperMap(uuids={items[1].uuid}), 0, 0, [], []))
 
     plan = _plan(board, fps, items)

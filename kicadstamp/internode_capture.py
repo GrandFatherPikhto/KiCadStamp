@@ -54,7 +54,6 @@ from .domain.board import Footprint, Via
 from .i18n import _
 from .internode_copper import (
     CopperUnit,
-    CopperVerdict,
     PadRef,
     classify_unit,
     find_copper_units,
@@ -485,8 +484,11 @@ class AreaClassification:
     cell_copper: Any = None
     #: Pieces of copper given back to cells (removed from `units`).
     subtracted: int = 0
-    #: Units that were cell copper ENTIRELY — taken by neither door, counted for the report.
+    #: Units that were cell copper ENTIRELY — taken by either door, counted for the report.
     cell_only: int = 0
+    #: Units of the cell-copper CONTEXT that the selection never touched (И1): no record, never
+    #: `missing`, and not cell copper of the area — the context is connectivity only.
+    context_only: int = 0
     #: The pad SIGNATURES of those units: a stored `net_traces:` entry carrying one of them is
     #: not "gone from the board" — its copper now belongs to a cell (see the re-read's report).
     cell_only_signatures: set = field(default_factory=set)
@@ -514,16 +516,20 @@ def _classify_area(adapter, cfg: Config, tree: Tree, *,
     components to them (`_match_node`), splits the copper into units and runs
     `classify_unit` once per unit. Everything a caller needs to go on is carried
     out: the INTERNODE units, the discarded counters, the warnings, and the node
-    maps + the run's `RoleResolver`."""
+    maps + the run's `RoleResolver`.
+
+    The tree's cell copper always joins the split as CONNECTIVITY CONTEXT (И1): on a selection
+    Select already trimmed it restores the path (pads and signature survive) while only the area's
+    own pieces become geometry (`internode_cell_copper.filter_units`); on a whole-board pass it
+    changes nothing — the context is already in the area."""
     _sn = dict(sheet_names or {})
     out = AreaClassification()
     node_keys = tree_node_keys(tree, cfg)
     out.components = _area_components(adapter, area_footprints, _sn)
     # Э1: a component belongs to a node when ANY segment of its sheet path names
     # that node's sheet (the SAME seam the role resolver uses — sheet_in_path),
-    # so a tree's anchor and its copper can no longer disagree. The node's OWN
-    # sheet — never the component's leaf — is what a NEW record stores as its
-    # anchor_sheet (Э3), so the anchor narrows the role to THIS instance.
+    # so a tree's anchor and its copper can no longer disagree. The node's OWN sheet — never the
+    # component's leaf — is what a NEW record stores as its anchor_sheet (Э3): it narrows the role.
     #
     # Т1: a node's IDENTITY is `(cluster, sheet)`, not its label — three channels
     # reuse the SAME Cluster tag (`DAC_BUF`) on different sheets, so a label that
@@ -560,29 +566,23 @@ def _classify_area(adapter, cfg: Config, tree: Tree, *,
     # anchor check (Т2) from re-sweeping the board for every unit.
     out.resolver = RoleResolver(adapter, _sn)
 
-    units, unit_warnings = find_copper_units(adapter, area_items,
+    from .internode_cell_copper import apply_cell_copper, area_context, filter_units
+
+    context = area_context(adapter, cfg, tree, config_path, area_items, sheet_names=_sn)
+    units, unit_warnings = find_copper_units(adapter, context.merged(area_items),
                                              footprints=area_footprints)
     out.warnings.extend(unit_warnings)
-    for unit in units:
-        verdict = classify_unit(unit, out.node_key_by_ref,
-                                module_owner_by_ref=node_owner_by_ref)
-        if verdict is not CopperVerdict.INTERNODE:
-            # Э4: the copper the classification did NOT take is COUNTED, not
-            # silently dropped — the report names it by verdict (the live
-            # complaint was an empty report while 766 units existed).
-            out.discarded[verdict.value] = out.discarded.get(verdict.value, 0) + 1
-            continue
-        out.units.append(unit)
-    # A CELL's copper goes back to the cell BEFORE either door sees the units; the classifier is
-    # the ONE place both doors pass through (plan_2026_10_23_internode_without_cell_copper).
-    from .internode_cell_copper import subtract_units
-
-    (out.units, out.cell_copper, out.subtracted, out.cell_only,
-     cell_lines, dropped) = subtract_units(adapter, cfg, tree, config_path, out.units,
-                                           sheet_names=_sn)
+    (out.units, out.discarded, out.context_only) = filter_units(
+        units, context,
+        lambda unit: classify_unit(unit, out.node_key_by_ref,
+                                   module_owner_by_ref=node_owner_by_ref))
+    # A CELL's copper goes back BEFORE either door sees the units, with the SAME map (23.10).
+    (out.units, out.cell_copper, out.subtracted, out.cell_only, cell_lines,
+     out.cell_only_signatures) = apply_cell_copper(
+        adapter, cfg, tree, config_path, out.units, sheet_names=_sn,
+        mapping=context.mapping,
+        pad_label=lambda pad: _pad_label(pad, out.components))
     out.warnings.extend(cell_lines)
-    out.cell_only_signatures = {          # the dropped pieces' signatures (Д-2)
-        frozenset(_pad_label(p, out.components) for p in unit.pads) for unit in dropped}
     return out
 
 

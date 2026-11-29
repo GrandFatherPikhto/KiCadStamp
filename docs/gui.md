@@ -2407,6 +2407,18 @@ that gives a tree node its ref before the node lands in the buffer (the add-node
 the re-read) also asks the local-name rule, so a generated name can never collide with a mount's or
 a copper container's.
 
+**UPDATE 2026-11-29 (И1 of plan_2026_11_29_internode_select_reread_context):** the area's own
+copper is not the whole story. «Select inter-node copper» subtracts the CELL copper from what it
+highlights, so a re-read over that selection used to split a path whose middle was gone — the pads
+behind the subtracted piece were unreachable, the signature shrank and links came out
+`stub`/`cluster` (live: HP-Channel-v099 / Switch_A, 19→13 pieces). The tree's cell copper now
+joins the split as CONNECTIVITY CONTEXT — ONE ownership map per run (`area_context` in
+`kicadstamp/internode_cell_copper.py`, the SAME registry-key/PLACE map the subtraction uses) — so
+the path is whole and the signature complete, while a record's geometry is ONLY the selected
+pieces. An unselected FREE bridge is never context (the area is not widened), a pad still
+terminates a unit, a whole-board pass is unchanged, and a selection made only of cell copper is
+counted as cell copper entirely rather than recorded.
+
 **UPDATE 2026-11-15 (§0.1, the acceptance of that commit):** the «not checked» test asks whether the
 read copper really touches one of the record's pads — it used to compare a set of pad SETS with a
 set of pad LABELS, so the intersection was always empty and ANY selection hid a real «not found».

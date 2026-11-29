@@ -22,7 +22,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from kicadstamp.config import Config
 from kicadstamp.config.sexp_format import dict_to_sexp, sexp_to_dict
 from kicadstamp.domain.board import BoardLayer, Footprint, Track
 from kicadstamp.internode_capture import apply_reread_plan, plan_internode_reread
@@ -183,7 +182,6 @@ def _run_reread_worker(tmp_path, *, selected=()):
     """The real worker: it builds its own adapter (our double) and reads the profile."""
     from gui.docks.trees_dock import run_internode_reread_worker
     from kicadstamp.config.loader import load_config
-    from tests.selection.test_registry_pair_frame import _Fp, _live_track
 
     board, fps, items = _board()
     # `_board()` leaves the copper getters as auto-mocks (they iterate empty), and the worker
@@ -220,7 +218,9 @@ def test_the_worker_forwards_the_profile_and_names_the_duplicate(tmp_path, monke
     plan = result["plan"]
 
     assert seen["config_path"] == str(root)      # the door passed the profile through
-    assert seen["live"] is False                 # the map reads the board itself here
+    # И1: the run takes the board reading ONCE and hands it to the map (the seam's point is
+    # still "one read per run", now shared with the connectivity context).
+    assert seen["live"] is True
     assert plan.added == []                      # no fresh record from a cell's own copper
     assert any("cell copper left to cells: 1 tracks" in w for w in plan.warnings), \
         plan.warnings
