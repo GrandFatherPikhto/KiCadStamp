@@ -53,6 +53,52 @@ def test_instance_rows_carry_role_cluster_and_the_instance_address(tmp_path):
             rows["C1"]["address"]) == ("C_A", "CL_A", "Arm")
 
 
+def _named_sheet(name: str, sheetfile: str, sheet_uuid: str) -> str:
+    """ONE `(sheet ...)` block carrying its uuid AND the two naming properties —
+    what `sheet_names._parse_sheet_blocks_uncached` reads for the hierarchy."""
+    return ("\t(sheet\n"
+            f'\t\t(uuid "{sheet_uuid}")\n'
+            f'\t\t(property "Sheetname" "{name}")\n'
+            f'\t\t(property "Sheetfile" "{sheetfile}")\n'
+            "\t)\n")
+
+
+def test_instance_rows_follow_the_hierarchy_of_cloned_sheets(tmp_path):
+    """Т1a (acceptance of `906376c9`): the HP-ISO shape — `ISO In` holds TWO
+    sheet blocks (`Signal In A`, `Signal In B`) pointing at the SAME file, so
+    the shortest UNIQUE prefix is the whole two-segment address. A plain dict
+    would stop at the first segment; the LAZY MAP with `root_sheet` must not.
+    Mutation Т1a (`instance_rows` takes the first segment instead of
+    `instance_sheet_of`) dies here."""
+    from kicadstamp.schema_instances import instance_rows
+    from kicadstamp.sheet_names import LazySheetNameMap
+
+    signal = tmp_path / "signal.kicad_sch"
+    signal.write_text(sch_file(symbol_block(
+        ["R1", "R2"], role="R_A", symbol_uuid="SYM",
+        instance_paths=[("R1", "/ROOT/ISO/A1"),
+                        ("R2", "/ROOT/ISO/B1")])), encoding="utf-8")
+    iso = tmp_path / "iso_in.kicad_sch"
+    iso.write_text(sch_file(
+        _named_sheet("Signal In A", "signal.kicad_sch", "A1"),
+        _named_sheet("Signal In B", "signal.kicad_sch", "B1")), encoding="utf-8")
+    root = tmp_path / "root.kicad_sch"
+    root.write_text(sch_file(
+        _named_sheet("ISO In", "iso_in.kicad_sch", "ISO")), encoding="utf-8")
+
+    sheet_names = LazySheetNameMap(
+        str(tmp_path / "profile.sexp"), None,
+        [str(root), str(iso), str(signal)], str(root))
+    rows = {row["ref"]: row for row in instance_rows(str(root), sheet_names)}
+    assert rows["R1"]["address"] == "ISO In/Signal In A"
+    assert rows["R2"]["address"] == "ISO In/Signal In B"
+    # the plain dict has no hierarchy and may only say the first segment — the
+    # map is what turns that into the instance address
+    flat = instance_rows(str(root), {"ISO": "ISO In", "A1": "Signal In A",
+                                    "B1": "Signal In B"})
+    assert {row["address"] for row in flat} == {"ISO In"}
+
+
 def test_the_gui_module_reexports_the_moved_names(tmp_path):
     """Existing callers import `SchematicInstance`/`_full_key`/`_instances_from`
     from `gui.schema_model` — the delegate keeps them as the SAME objects."""

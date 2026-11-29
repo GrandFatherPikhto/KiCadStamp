@@ -20104,14 +20104,14 @@ msgstr ""
 #~ msgid "coordinate"
 #~ msgstr ""
 
-#~ msgid "point"
-#~ msgstr "точка"
+msgid "point"
+msgstr "точка"
 
 #~ msgid "external"
 #~ msgstr "внешний"
 
-#~ msgid "tree"
-#~ msgstr "дерево"
+msgid "tree"
+msgstr "дерево"
 
 #~ msgid "mount"
 #~ msgstr "mount"
@@ -20482,3 +20482,93 @@ msgstr "пропущен кусок меди {net!r}: он не касается
 #, python-brace-format
 msgid "the copper of this piece is written in extra record {name!r} — «Read extra copper from selection» owns it, so it is not taken as inter-node copper; delete that record, then re-read"
 msgstr "медь этого куска записана в добавочной записи {name!r} — ею владеет «Прочитать добавочную медь по выделению», поэтому как межузловая она не берётся; удалите ту запись и перечитайте"
+
+#: kicadstamp/tree_import.py
+msgid "tree instance"
+msgstr "экземпляр дерева"
+
+#: kicadstamp/tree_import.py
+msgid "net_traces record"
+msgstr "запись net_traces"
+
+#: kicadstamp/tree_import.py
+msgid "coordinate placement"
+msgstr "координатное размещение"
+
+#: kicadstamp/tree_import.py
+msgid "no tree selected"
+msgstr "не выбрано ни одного дерева"
+
+#: kicadstamp/tree_import.py
+msgid "tick at least one tree of the source profile"
+msgstr "отметьте хотя бы одно дерево профиля-источника"
+
+#: kicadstamp/tree_import.py
+msgid "the source profile is missing that record — fix the source, or import a tree whose closure is complete"
+msgstr "в профиле-источнике нет этой записи — исправьте источник или импортируйте дерево с полным замыканием"
+
+#: kicadstamp/tree_import.py
+msgid "pick a tree of the source profile — an instance name is resolved through its template"
+msgstr "выберите дерево профиля-источника — имя экземпляра разрешается через его шаблон"
+
+#: kicadstamp/tree_import.py
+msgid "sections outside a tree's closure (imprints and the other free-form records) do not travel — import that record on its own first, or take the reference out of the source"
+msgstr "секции вне замыкания дерева (imprint и прочие свободные записи) не переносятся — сначала импортируйте эту запись отдельно или уберите ссылку из источника"
+
+#: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "imported {trees} tree(s) from {source}: {records}"
+msgstr "импортировано деревьев: {trees} из {source}: {records}"
+
+#: kicadstamp/tree_import.py
+msgid "one record may have only ONE node in the whole profile — import a tree that does not reuse that record, or remove the target's node first"
+msgstr "у записи может быть только ОДИН узел во всём профиле — импортируйте дерево, которое не использует эту запись, или сначала удалите узел цели"
+
+#: kicadstamp/tree_import.py
+msgid "a copy would silently replace that record — take the record out of the target, or import a different one"
+msgstr "копия молча заменила бы эту запись — уберите запись из цели или импортируйте другую"
+
+#: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "cannot import tree {tree!r}: node {ref!r} names no {section} record of the source"
+msgstr "нельзя импортировать дерево {tree!r}: узел {ref!r} не называет записи {section} источника"
+
+#: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "cannot import tree {tree!r}: the source has no such tree"
+msgstr "нельзя импортировать дерево {tree!r}: в источнике нет такого дерева"
+
+#: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "{label} references a {section} {name!r} that neither the import nor the target carries"
+msgstr "{label} ссылается на {section} {name!r}, которой нет ни в импорте, ни в цели"
+
+#: kicadstamp/tree_import.py
+msgid "only placement / coordinate / point / net_trace / module / mount / copper / component nodes can travel — take that node out of the template first"
+msgstr "переносятся только узлы placement / coordinate / point / net_trace / module / mount / copper / component — сначала уберите этот узел из шаблона"
+
+#: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "cannot import tree {tree!r}: its node {ref!r} is already placed by the target's tree {other!r}"
+msgstr "нельзя импортировать дерево {tree!r}: его узел {ref!r} уже стоит в дереве цели {other!r}"
+
+#: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "cannot import {label} {name!r}: its uuid is already used by the target's {other_section} {other!r}"
+msgstr "нельзя импортировать {label} {name!r}: её uuid уже занят записью цели {other_section} {other!r}"
+
+#: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "the imported trees do not load in the target: {error}"
+msgstr "импортированные деревья не загружаются в цели: {error}"
+
+#: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "the target {path} was written — fix the source or the target"
+msgstr "цель {path} записана — исправьте источник или цель"
+
+#: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "cannot import tree {tree!r}: node {ref!r} has kind {kind!r}, which the import does not handle"
+msgstr "нельзя импортировать дерево {tree!r}: узел {ref!r} имеет вид {kind!r}, который импорт не умеет"
+

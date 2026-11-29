@@ -10,3 +10,4 @@
 {"reason": "synonymous English verbs (Place/Placement failed)", "msgids": ["Place failed: {error}", "Placement failed: {error}"]}
 {"reason": "synonymous English nouns (Kind/Type), both render as 'Тип'", "msgids": ["Kind", "Type"]}
 {"reason": "synonymous English verbs (Remove/Delete selected)", "msgids": ["Delete selected", "Remove selected"]}
+{"msgids": ["net_traces entry", "net_traces record"], "reason": "same kind of record: 'net_traces entry' and 'net_traces record'"}
