@@ -19466,6 +19466,15 @@ msgid "cannot overwrite {label} {name!r}: no file of the target defines it"
 msgstr ""
 
 #: kicadstamp/tree_import.py
+#, python-brace-format
+msgid "cannot import into {root}: the target profile's root does not exist"
+msgstr ""
+
+#: kicadstamp/tree_import.py
+msgid "a profile is imported into an EXISTING graph — open the target profile first, or point the import at a file of that graph"
+msgstr ""
+
+#: kicadstamp/tree_import.py
 msgid "nothing was written: the target still holds what it held before, unsaved edits included"
 msgstr ""
 

@@ -26,7 +26,15 @@ The contract the rows attack (`kicadstamp/tree_import.py` + `schema_instances.py
   М22  an anchor POINT counts as a placement (two trees may not share it)
   М23  a loader refusal leaves the staged overlay behind
   М24  `restore` keeps the graph cached over the discarded overlay
+  М25  a missing root disables the checks and imports anyway (Н5 again)
   K    cosmetic control (a comment must change nothing)
+
+М21's anchor moved with Т2а-7: the loader call is now UNCONDITIONAL (a missing
+root is refused before staging), so the row keeps its property — «validated after
+the overlay was thrown away» — on the new line instead of the old `if`.
+М25 attacks the Н5 fix itself: it puts back `if graph_files and …` together with
+the removed guard, which is exactly the walk that skipped the membership check,
+the UUID/namespace checks and the loader on a missing root.
 
 Safeguards as in every harness here (rule 38): a template that does not match
 exactly once is a MISS; a row that reddens nothing is a MISS; the control must
@@ -124,11 +132,9 @@ MUTATIONS = [
      _only("updates_the_record_where_the_target_defines_it")),
 
     ("М21 the future state is validated after the discard", IMPORT,
-     "            if root.exists():\n"
-     "                load_config(str(root))   # the REAL loader over the overlay\n",
-     "            if root.exists():\n"
-     "                WORKING_SET.restore(snapshot)   # MUTATION: validate the disk\n"
-     "                load_config(str(root))\n",
+     "            load_config(str(root))   # the REAL loader over the overlay\n",
+     "            WORKING_SET.restore(snapshot)   # MUTATION: validate the disk\n"
+     "            load_config(str(root))\n",
      ["test_an_import_into_an_open_project_stays_unsaved_but_visible"],
      _only("stays_unsaved_but_visible")),
 
@@ -161,6 +167,20 @@ MUTATIONS = [
      "            invalidate_path(path)          # MUTATION: the graph cache stays\n",
      ["test_restore_drops_the_graph_cached_over_the_discarded_overlay"],
      _only("restore_drops_the_graph_cached", WORKING_CELLS)),
+
+    ("М25 a missing root disables the checks and imports anyway", IMPORT,
+     "    if not _target_root_present(root):\n"
+     "        raise _fatal(\n"
+     "            _(\"cannot import into {root}: the target profile's root does not exist\")\n"
+     "            .format(root=root),\n"
+     "            _(\"a profile is imported into an EXISTING graph — open the target \"\n"
+     "              \"profile first, or point the import at a file of that graph\"))\n"
+     "    graph_files = _graph_files(root)\n"
+     "    if destination.resolve() not in graph_files:\n",
+     "    graph_files = _graph_files(root)   # MUTATION: a missing root checks nothing\n"
+     "    if graph_files and destination.resolve() not in graph_files:\n",
+     ["test_a_missing_root_is_refused_before_anything_is_staged"],
+     _only("a_missing_root_is_refused_before_anything_is_staged")),
 
     ("K cosmetic control", IMPORT,
      "def record_identity(record: dict) -> Optional[str]:\n",

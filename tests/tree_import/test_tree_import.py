@@ -533,3 +533,109 @@ def test_a_shared_anchor_point_is_not_a_placement_but_a_point_node_is(tmp_path):
                      on_collision=lambda collisions: "skip")
     assert "already placed by the target's tree 'Main'" in str(exc.value)
     assert target.read_bytes() == before
+
+
+# ── Т2а-7 (Н5): the target's root must EXIST to be read ───────────────────
+
+def _in_mode(monkeypatch, enabled: bool) -> None:
+    """The two doors the product has: the set OFF is the CLI (the import
+    publishes the validated bytes itself), ON is the GUI (it stays staged)."""
+    monkeypatch.setattr(WORKING_SET, "enabled", enabled)
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["cli", "gui"])
+def test_a_missing_root_is_refused_before_anything_is_staged(tmp_path, monkeypatch,
+                                                             enabled):
+    """Н5: a destination that does not exist yet is NOT an invitation to import
+    without validation. The refusal comes BEFORE the working set is touched: no
+    file appears, no staged change remains, the source is untouched — and the
+    reason names the missing root, not a wrong destination file."""
+    _in_mode(monkeypatch, enabled)
+    source = _write(tmp_path / "source.sexp", _source_graph())
+    destination = tmp_path / "target.sexp"   # `target_root` omitted -> the default
+    source_before = source.read_bytes()
+    snapshot = WORKING_SET.capture()
+
+    with pytest.raises(ValidationError) as exc:
+        import_trees(source, ["Main"], destination)
+    assert "root does not exist" in str(exc.value)
+
+    assert not destination.exists(), "an import never creates a profile"
+    assert WORKING_SET.capture() == snapshot, "nothing is staged on a refusal"
+    assert not WORKING_SET.is_dirty()
+    assert source.read_bytes() == source_before
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["cli", "gui"])
+def test_an_explicit_missing_root_is_refused_even_when_the_destination_is_valid(
+        tmp_path, monkeypatch, enabled):
+    """Н5, second branch: a VALID destination file plus an explicitly WRONG
+    `target_root` must not be silently replaced by the destination. The refusal
+    leaves both files alone — the destination still loads, the missing root is
+    not created, and the source stays byte-identical."""
+    _in_mode(monkeypatch, enabled)
+    source = _write(tmp_path / "source.sexp", _source_graph())
+    target = _write(tmp_path / "target.sexp", _target_graph())
+    load_config(str(target))
+    missing = tmp_path / "missing-root.sexp"
+    before = target.read_bytes()
+    source_before = source.read_bytes()
+    snapshot = WORKING_SET.capture()
+
+    with pytest.raises(ValidationError) as exc:
+        import_trees(source, ["Main"], target, target_root=missing)
+    assert "root does not exist" in str(exc.value)
+
+    assert target.read_bytes() == before
+    assert not missing.exists()
+    assert WORKING_SET.capture() == snapshot
+    assert source.read_bytes() == source_before
+    load_config(str(target))                 # the destination is still whole
+
+
+def test_a_missing_root_leaves_the_users_unsaved_edits_alone(tmp_path, monkeypatch):
+    """Н5 on a dirty set: a wrong root must not cost the user an unsaved edit.
+    The staged profile collides with NOTHING the import carries, so only the root
+    guard can refuse here; the overlay is exactly the snapshot it was, because
+    the refusal precedes staging and the loader never ran over it."""
+    _in_mode(monkeypatch, True)
+    source = _write(tmp_path / "source.sexp", _source_graph())
+    target = _write(tmp_path / "target.sexp", {"layer": "F.Cu"})
+    WORKING_SET.stage_write(target, {
+        "layer": "F.Cu",
+        "cells": {"user_cell": {"uuid": "c-user-tgt", "layer": "F.Cu",
+                                "components": []}}})
+    snapshot = WORKING_SET.capture()
+    missing = tmp_path / "missing-root.sexp"
+
+    with pytest.raises(ValidationError) as exc:
+        import_trees(source, ["Main"], target, target_root=missing)
+    assert "root does not exist" in str(exc.value)
+
+    assert WORKING_SET.capture() == snapshot
+    assert "user_cell" in read_data(target)["cells"], "the edit is still there"
+    assert "leaf" not in (_read(target).get("cells") or {}), "nothing on disk"
+    load_config(str(target))
+    WORKING_SET.clear()
+
+
+def test_a_root_that_lives_only_in_the_working_set_is_read_and_validated(
+        tmp_path, monkeypatch):
+    """The other half of the rule: `Path.exists()` is not the question while the
+    working set can hold the root. A not-yet-Saved file staged in the overlay IS
+    a graph every reader sees, so the import accepts it, and the SUCCESS branch
+    still goes through the REAL loader — nothing reaches the disk (Save does)."""
+    _in_mode(monkeypatch, True)
+    source = _write(tmp_path / "source.sexp", _source_graph())
+    destination = tmp_path / "staged-root.sexp"
+    assert not destination.exists()
+    WORKING_SET.stage_write(destination, _target_graph())
+
+    import_trees(source, ["Main"], destination,
+                 on_collision=lambda collisions: "overwrite")
+
+    assert not destination.exists(), "the GUI publishes with Save, not here"
+    cfg, _ctx = load_config(str(destination))        # the REAL loader over the overlay
+    assert {t.name for t in cfg.trees} >= {"Main", "Switch_A", "Extra"}
+    assert "E_SW" in {e["name"] for e in read_data(destination)["entities"]}
+    WORKING_SET.clear()

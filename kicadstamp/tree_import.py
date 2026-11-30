@@ -35,6 +35,12 @@ READ — three different views, each from its owner:
     the record where the target defines it instead of appending a duplicate to
     the destination (Н2).
 
+The ROOT must exist to be read at all — on disk, or in the working set while it
+is ENABLED (`_target_root_present`, the same visibility rule `forced()` gives the
+readers). A missing root is an EXPLICIT refusal before anything is staged (Н5):
+with no graph there is no owner map, no collision set and no future state to
+validate, so «no root» must never read as «nothing to check».
+
 PLAN — closure + collisions. Collisions follow `profile_copy.copy_items`
 (overwrite / skip / cancel; without a callback any collision is a refusal), and
 `trees` shares ONE namespace with `tree_instances` (an instance materializes a
@@ -454,9 +460,30 @@ def plan_import(source_data: dict, target_data: dict,
 
 # ── target views: the graph, the files, the owners ────────────────────────
 
+def _target_root_present(root: Path) -> bool:
+    """Is the target's root there to be READ? Two places count, and
+    `Path.exists()` alone is not the question (Н5):
+
+      * on disk;
+      * staged in the working set WHILE IT IS ENABLED — exactly when
+        `cached_file_read` serves it to every reader (the `forced()` contract),
+        so a not-yet-Saved root is a graph the loader and the writer both see.
+
+    With the set off the overlay is invisible to the readers, so a root that
+    lives only there cannot be read consistently and is NOT present. A missing
+    root used to read as «nothing to check» — an empty file set, an empty target
+    dict and a skipped loader, i.e. an import into an unvalidated graph. No
+    graph means no owner map, no collision set and no future state, so the only
+    honest answer is a refusal BEFORE anything is staged."""
+    if root.exists():
+        return True
+    return bool(WORKING_SET.enabled
+                and WORKING_SET.staged_content(str(root.resolve())) is not None)
+
+
 def _graph_files(root: Path) -> set[Path]:
     """Every distinct file of the target's include: graph, by resolved path."""
-    if not root.exists():
+    if not _target_root_present(root):
         return set()
     files: set[Path] = set()
 
@@ -475,7 +502,7 @@ def _graph_files(root: Path) -> set[Path]:
 def _read_target(root: Path) -> dict:
     """The target's resolved graph — the view `resolved_graph` gives the GUI
     (working set honoured, format-3 checks run, NO on-disk upgrade)."""
-    if not root.exists():
+    if not _target_root_present(root):
         return {}
     return resolved_graph(str(root))
 
@@ -492,7 +519,7 @@ def _owners(root: Path) -> dict[str, dict[str, Path]]:
     import never adds include entries, so that gap cannot hide a record the
     import would have to overwrite — it is documented, not fixed)."""
     owners: dict[str, dict[str, Path]] = {section: {} for section in SECTIONS}
-    if not root.exists():
+    if not _target_root_present(root):
         return owners
     seen: set[Path] = set()
 
@@ -581,8 +608,14 @@ def import_trees(source_path: Any, tree_names: list[str], target_path: Any,
     source_data = _load_source(source_path)
     destination = Path(target_path)
     root = Path(target_root) if target_root is not None else destination
+    if not _target_root_present(root):
+        raise _fatal(
+            _("cannot import into {root}: the target profile's root does not exist")
+            .format(root=root),
+            _("a profile is imported into an EXISTING graph — open the target "
+              "profile first, or point the import at a file of that graph"))
     graph_files = _graph_files(root)
-    if graph_files and destination.resolve() not in graph_files:
+    if destination.resolve() not in graph_files:
         raise _fatal(
             _("the destination {path} is not part of the target profile {root}")
             .format(path=destination, root=root),
@@ -613,8 +646,7 @@ def import_trees(source_path: Any, tree_names: list[str], target_path: Any,
         with WORKING_SET.forced():
             with format3_stamp_disabled():
                 _stage(routes)
-            if root.exists():
-                load_config(str(root))   # the REAL loader over the overlay
+            load_config(str(root))   # the REAL loader over the overlay
     except Exception as error:  # noqa: BLE001 — any refusal undoes everything
         WORKING_SET.restore(snapshot)
         raise _fatal(
